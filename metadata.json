@@ -1,0 +1,5 @@
+{
+  "name": "권쌤 PWA Builder",
+  "description": "A professional tool to generate PWA manifest, service worker, and webview wrapper files from user inputs.",
+  "requestFramePermissions": []
+}

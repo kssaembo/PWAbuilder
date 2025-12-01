@@ -1,0 +1,285 @@
+import { PWAConfig } from '../types';
+
+/**
+ * Generates the manifest.json content
+ */
+export const generateManifest = (config: PWAConfig): string => {
+  const manifest = {
+    name: config.appName,
+    short_name: config.shortName || config.appName,
+    start_url: ".", // Current directory - critical for subfolder deployment
+    display: config.displayMode,
+    background_color: config.backgroundColor,
+    theme_color: config.themeColor,
+    orientation: config.orientation,
+    icons: [
+      {
+        src: "./icon-192.png",
+        sizes: "192x192",
+        type: "image/png"
+      },
+      {
+        src: "./icon-512.png",
+        sizes: "512x512",
+        type: "image/png"
+      }
+    ]
+  };
+
+  return JSON.stringify(manifest, null, 2);
+};
+
+/**
+ * Generates the service-worker.js content with Network-First strategy
+ */
+export const generateServiceWorker = (config: PWAConfig): string => {
+  // If in subfolder, cache names should be unique to avoid conflicts with other apps on same domain
+  const uniqueSuffix = config.deployPath === 'subfolder' ? `-${config.subfolderName}` : '';
+  const cacheName = `${(config.shortName || 'app').replace(/\s+/g, '-').toLowerCase()}${uniqueSuffix}-v1`;
+
+  return `
+const CACHE_NAME = '${cacheName}';
+const OFFLINE_URL = './index.html';
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => {
+      return cache.addAll([
+        './', 
+        './index.html',
+        './manifest.json',
+        './icon-192.png',
+        './icon-512.png'
+      ]);
+    })
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  // Network First Strategy
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .catch(() => {
+            return caches.open(CACHE_NAME)
+                .then((cache) => {
+                    return cache.match(OFFLINE_URL);
+                });
+        })
+    );
+    return;
+  }
+
+  event.respondWith(
+    fetch(event.request)
+      .catch(() => {
+        return caches.match(event.request);
+      })
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keyList) => {
+      return Promise.all(keyList.map((key) => {
+        if (key !== CACHE_NAME) {
+          return caches.delete(key);
+        }
+      }));
+    })
+  );
+});
+`;
+};
+
+/**
+ * Generates the index.html content (The WebView Wrapper)
+ */
+export const generateHTML = (config: PWAConfig): string => {
+  return `<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <script>
+        // [중요] 하위 폴더 배포 시 경로 문제 해결을 위한 스크립트
+        // 주소 끝에 슬래시(/)가 없으면 자동으로 붙여줍니다. 
+        // 예: site.com/student -> site.com/student/
+        // 이렇게 해야 ./manifest.json이 site.com/manifest.json이 아닌 site.com/student/manifest.json을 가리키게 됩니다.
+        if (!window.location.pathname.endsWith('/') && !window.location.pathname.endsWith('.html')) {
+            var newUrl = window.location.href + '/';
+            window.location.replace(newUrl);
+        }
+    </script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>${config.appName}</title>
+    <meta name="theme-color" content="${config.themeColor}">
+    
+    <!-- PWA Settings -->
+    <link rel="manifest" href="./manifest.json">
+    <link rel="apple-touch-icon" href="./icon-192.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    
+    ${config.splashUrl ? '<!-- iOS Splash Screen Helper -->' : ''}
+    ${config.splashUrl ? '<link rel="apple-touch-startup-image" href="./splash.png">' : ''}
+
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; background-color: ${config.backgroundColor}; }
+        
+        #app-frame { 
+            width: 100%; 
+            height: calc(100% - 50px); 
+            border: none; 
+            display: block; 
+            background: #fff;
+            
+            /* 스크롤 문제 해결을 위한 필수 속성 */
+            overflow-y: auto; 
+            -webkit-overflow-scrolling: touch; 
+        }
+        
+        #toolbar {
+            height: 50px;
+            background: #ffffff;
+            border-top: 1px solid #e5e7eb;
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            position: fixed;
+            bottom: 0;
+            width: 100%;
+            z-index: 100;
+            padding-bottom: env(safe-area-inset-bottom);
+            box-sizing: content-box;
+        }
+        .tool-btn {
+            background: none;
+            border: none;
+            padding: 10px;
+            cursor: pointer;
+            color: #374151;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .tool-btn:active { opacity: 0.6; }
+        .tool-btn svg { width: 24px; height: 24px; }
+        
+        #loading-bar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            height: 3px;
+            background-color: ${config.themeColor};
+            width: 0%;
+            transition: width 0.3s ease;
+            z-index: 101;
+        }
+
+        #offline-msg {
+            display: none;
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.85);
+            color: white;
+            padding: 24px;
+            border-radius: 12px;
+            text-align: center;
+            z-index: 200;
+            width: 80%;
+            max-width: 300px;
+            backdrop-filter: blur(4px);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading-bar"></div>
+    <div id="offline-msg">
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:16px; opacity:0.8"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"></path><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"></path><path d="M10.71 5.05A16 16 0 0 1 22.58 9"></path><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+        <h3 style="margin:0 0 8px 0; font-size:18px;">인터넷 연결 끊김</h3>
+        <p style="margin:0 0 16px 0; font-size:14px; opacity:0.8;">네트워크 상태를 확인해주세요.</p>
+        <button onclick="window.location.reload()" style="background:${config.themeColor}; color:white; border:none; padding:8px 20px; border-radius:20px; font-weight:bold; cursor:pointer;">재시도</button>
+    </div>
+
+    <iframe id="app-frame" src="${config.webUrl}" sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-modals allow-top-navigation"></iframe>
+
+    <div id="toolbar">
+        <button class="tool-btn" onclick="goBack()" aria-label="뒤로가기">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <button class="tool-btn" onclick="goHome()" aria-label="홈으로">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        </button>
+        <button class="tool-btn" onclick="reloadPage()" aria-label="새로고침">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
+        </button>
+    </div>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./service-worker.js')
+                    .then(reg => console.log('SW Registered!', reg))
+                    .catch(err => console.log('SW Failed', err));
+            });
+        }
+
+        const frame = document.getElementById('app-frame');
+        
+        function goBack() {
+            try { 
+                frame.contentWindow.history.back(); 
+            } catch(e) { 
+                console.log('Cross-origin restriction');
+            }
+        }
+        
+        function goHome() {
+            frame.src = "${config.webUrl}";
+        }
+        
+        function reloadPage() {
+            try {
+                frame.contentWindow.location.reload();
+            } catch(e) {
+                frame.src = frame.src;
+            }
+        }
+
+        const bar = document.getElementById('loading-bar');
+        
+        frame.addEventListener('loadstart', () => {
+             bar.style.opacity = '1';
+             bar.style.width = '50%';
+        });
+        
+        frame.onload = function() {
+            bar.style.width = '100%';
+            setTimeout(() => { 
+                bar.style.opacity = '0'; 
+                setTimeout(() => { bar.style.width = '0%'; }, 300);
+            }, 500);
+        };
+
+        function updateOnlineStatus() {
+            const msg = document.getElementById('offline-msg');
+            if (navigator.onLine) {
+                msg.style.display = 'none';
+                frame.style.opacity = '1';
+            } else {
+                msg.style.display = 'block';
+                frame.style.opacity = '0.3';
+            }
+        }
+        window.addEventListener('online', updateOnlineStatus);
+        window.addEventListener('offline', updateOnlineStatus);
+        if (!navigator.onLine) updateOnlineStatus();
+    </script>
+</body>
+</html>
+`;
+};
